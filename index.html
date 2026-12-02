@@ -183,7 +183,7 @@ footer p{font-size:11.5px;color:var(--navy2);margin-top:9px;line-height:1.7;}
     <span id="rate-display">読み込み中…</span>
     <span id="rate-date"></span>
     <span id="rate-warn"></span>
-    <span class="rate-note">※ 本家レートは毎日10:30（日本時間）に当日分へ切り替わります。このページのレートは11:30頃に更新されます。送金当日のレートを必ずご確認ください。</span>
+    <span class="rate-note">※ メトロバンクの公表レートを約30分ごとに自動で取り込んでいます。本家では10:30までは早朝レート、10:30以降は当日のレートです。送金当日のレートを必ずご確認ください。</span>
   </div>
 
 
@@ -236,7 +236,7 @@ footer p{font-size:11.5px;color:var(--navy2);margin-top:9px;line-height:1.7;}
           <span class="iunit" id="iunit">PHP（ペソ）</span>
           <input id="amount-input" type="text" inputmode="numeric" placeholder="例）18,000" autocomplete="off">
         </div>
-        <label class="estmt"><input type="checkbox" id="estmt-chk"> Eステートメントサービスを使っている（レートが＋0.0025になります。法人のお客様は対象外）</label>
+        <label class="estmt" id="estmt-box"><input type="checkbox" id="estmt-chk"> <span id="estmt-text">Eステートメントサービスを使っている（レートが＋0.0025になります。法人のお客様は対象外）</span></label>
         <div class="errmsg" id="errmsg"></div>
         <button type="button" id="calc-btn">計算する</button>
       </div>
@@ -293,7 +293,7 @@ function fromYen(total, rate, method){
 }
 function fmtP(n){ return n.toLocaleString('ja-JP',{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function todayJST(){ var d=new Date(Date.now()+9*3600e3); return d.toISOString().slice(0,10); }
-var state = { method:'eprc', ab:'B', rate:SAMPLE_RATE, rateStatus:'sample' };
+var state = { method:'eprc', ab:'B', rate:SAMPLE_RATE, rateStatus:'sample', promo:0.0025 };
 
 function fmt(n){ return n.toLocaleString('ja-JP'); }
 function $(id){ return document.getElementById(id); }
@@ -368,7 +368,7 @@ function calc(){
     return;
   }
   err.style.display='none';
-  var amt = Number(raw), r = $('estmt-chk').checked ? Math.round((state.rate + 0.0025)*1e4)/1e4 : state.rate;
+  var amt = Number(raw), r = ($('estmt-chk').checked && state.promo) ? Math.round((state.rate + state.promo)*1e4)/1e4 : state.rate;
   var rows = '', bigLabel = '', bigVal = 0, bigSuffix = '', x;
   var methodName = state.method==='eprc' ? 'EPRC（送金カード）' : 'METS（口座送金）';
   if(state.ab==='B'){
@@ -405,10 +405,18 @@ function loadRate(){
       if(d && d.rate && d.date){
         state.rate = Number(d.rate); state.rateStatus='live';
         $('rate-display').textContent = '1円 = ' + state.rate + ' ペソ';
-        $('rate-date').textContent = '（' + d.date + ' 時点）';
-        if(d.date !== todayJST()){
+        $('rate-date').textContent = '（' + d.date + ' のレート）';
+        var today = todayJST();
+        if(typeof d.promo === 'number'){
+          var on = d.promo > 0 && (!d.promo_from || d.promo_from <= today) && (!d.promo_to || today <= d.promo_to);
+          state.promo = on ? d.promo : 0;
+          if(on){ $('estmt-text').textContent = 'Eステートメントサービスを使っている（レートが＋' + d.promo + 'になります。法人のお客様は対象外）'; }
+          else { $('estmt-chk').checked = false; $('estmt-box').style.display = 'none'; }
+        }
+        var stale = d.checked ? (Date.now() - Date.parse(d.checked) > 8*3600e3) : (d.date !== today);
+        if(stale){
           state.rateStatus='old';
-          $('rate-warn').textContent = '※ 本日のレートはまだ反映されていません。' + d.date + ' のレートで計算しています。';
+          $('rate-warn').textContent = '※ レートの更新が遅れています。' + d.date + ' のレートで計算しています。送金前にメトロバンクで当日のレートをご確認ください。';
         }
       } else { showSample(); }
     })
