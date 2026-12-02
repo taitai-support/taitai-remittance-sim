@@ -1,0 +1,75 @@
+name: レート自動更新
+# メトロバンク本家の計算画面と同じ公表レートを読み、rate.json を更新する
+# （お客様の画面はメトロバンクを読み込まない。読むのはこの仕組みだけ）
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: rate-update
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: レートを取得して rate.json を更新
+        id: rate
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, datetime
+          url = 'https://www.metrobank.co.jp/OfficerPortal/Xrate/get_xrate'
+          req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (TAITAI remittance-sim rate check)', 'Accept': 'application/json'})
+          d = json.load(urllib.request.urlopen(req, timeout=30))[0]
+          rate = float(d['Value'])
+          if not (0.2 < rate < 0.8):
+              raise SystemExit(f'おかしなレート: {rate}')
+          date = datetime.date.fromisoformat(d['Date']).isoformat()
+          promo = float(d.get('Promo_value') or 0)
+          if not (0 <= promo < 0.05):
+              promo = 0
+          now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+          try:
+              old = json.load(open('rate.json', encoding='utf-8'))
+          except Exception:
+              old = {}
+          new = {
+              'rate': rate, 'date': date,
+              'promo': promo,
+              'promo_from': d.get('Promo_period_from') or '',
+              'promo_to': d.get('Promo_period_to') or '',
+              'source': 'Metrobank Japan（本家の送金シミュレーションと同じ公表レート）',
+          }
+          same = all(old.get(k) == v for k, v in new.items())
+          try:
+              age = (now - datetime.datetime.fromisoformat(old['checked'].replace('Z', '+00:00'))).total_seconds()
+          except Exception:
+              age = 1e9
+          if same and age < 3 * 3600:
+              print('変化なし', rate, date)
+              changed = '0'
+          else:
+              new['checked'] = now.isoformat().replace('+00:00', 'Z')
+              with open('rate.json', 'w', encoding='utf-8') as f:
+                  json.dump(new, f, ensure_ascii=False, indent=2)
+                  f.write('\n')
+              print('更新', new)
+              changed = '1'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'changed={changed}\n')
+          PY
+      - name: 変わっていたら保存して公開
+        if: steps.rate.outputs.changed == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "rate-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rate.json
+          git commit -m "レート自動更新 $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
+          git push
+          gh api -X POST "repos/${{ github.repository }}/pages/builds" || true
