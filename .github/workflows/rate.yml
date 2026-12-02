@@ -3,7 +3,7 @@ name: レート自動更新
 # （お客様の画面はメトロバンクを読み込まない。読むのはこの仕組みだけ）
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '30 2 * * *'   # 毎日 11:30（日本時間）。土日祝も同じ
   workflow_dispatch:
 permissions:
   contents: write
