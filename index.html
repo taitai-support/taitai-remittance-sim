@@ -300,7 +300,8 @@ function $(id){ return document.getElementById(id); }
 
 function renderNotices(){
   var bar = $('notice-bar');
-  if(!NOTICES.length){ bar.className='nb-ok'; bar.textContent='本日は通常どおりご利用いただけます。'; return; }
+  if(!NOTICES.length){ bar.style.display='none'; return; }
+  bar.style.display='';
   var w = NOTICES.some(function(n){ return n.warn; });
   bar.className = w ? 'nb-warn' : 'nb-ok';
   bar.innerHTML = NOTICES.map(function(n){ return n.text; }).join('<br>');
