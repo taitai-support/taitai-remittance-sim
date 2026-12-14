@@ -1,9 +1,12 @@
 name: レート自動更新
 # メトロバンク本家の計算画面と同じ公表レートを読み、rate.json を更新する
 # （お客様の画面はメトロバンクを読み込まない。読むのはこの仕組みだけ）
+# 2026-12-14 タイタイ決定：毎日11:30に更新、12:30にもう一度確かめ、取れていなければ取り直す
+# 取り込むのは「その日の10:30以降の当日レート」だけ（前日夕方に出る翌日の早朝レートは取り込まない）
 on:
   schedule:
-    - cron: '30 2 * * *'   # 毎日 11:30（日本時間）。土日祝も同じ
+    - cron: '30 2 * * *'   # 11:30（日本時間）更新
+    - cron: '30 3 * * *'   # 12:30（日本時間）確かめ・取り直し
   workflow_dispatch:
 permissions:
   contents: write
@@ -14,51 +17,75 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: レートを取得して rate.json を更新
+      - name: 当日レートを取得して rate.json を更新
         id: rate
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request, datetime
-          url = 'https://www.metrobank.co.jp/OfficerPortal/Xrate/get_xrate'
-          req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (TAITAI remittance-sim rate check)', 'Accept': 'application/json'})
-          d = json.load(urllib.request.urlopen(req, timeout=30))[0]
-          rate = float(d['Value'])
-          if not (0.2 < rate < 0.8):
-              raise SystemExit(f'おかしなレート: {rate}')
-          date = datetime.date.fromisoformat(d['Date']).isoformat()
-          promo = float(d.get('Promo_value') or 0)
-          if not (0 <= promo < 0.05):
-              promo = 0
-          now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+          import json, os, time, urllib.request, datetime
+          JST = datetime.timezone(datetime.timedelta(hours=9))
+          URL = 'https://www.metrobank.co.jp/OfficerPortal/Xrate/get_xrate'
+          def fetch():
+              req = urllib.request.Request(URL, headers={'User-Agent': 'Mozilla/5.0 (TAITAI remittance-sim rate check)', 'Accept': 'application/json'})
+              return json.load(urllib.request.urlopen(req, timeout=30))[0]
+          def is_todays_rate(d, now):
+              # 当日レート＝本家の日付が今日で、承認も今日（早朝レートは前日夕方に承認される）
+              today = now.date().isoformat()
+              return d.get('Date') == today and str(d.get('ApprovedDate', ''))[:10] == today
           try:
               old = json.load(open('rate.json', encoding='utf-8'))
           except Exception:
               old = {}
-          new = {
-              'rate': rate, 'date': date,
-              'promo': promo,
-              'promo_from': d.get('Promo_period_from') or '',
-              'promo_to': d.get('Promo_period_to') or '',
-              'source': 'Metrobank Japan（本家の送金シミュレーションと同じ公表レート）',
-          }
-          same = all(old.get(k) == v for k, v in new.items())
-          try:
-              age = (now - datetime.datetime.fromisoformat(old['checked'].replace('Z', '+00:00'))).total_seconds()
-          except Exception:
-              age = 1e9
-          if same and age < 3 * 3600:
-              print('変化なし', rate, date)
-              changed = '0'
+          now = datetime.datetime.now(JST)
+          today = now.date().isoformat()
+          got = None
+          # 最大30分、5分おきに取り直す
+          for attempt in range(7):
+              now = datetime.datetime.now(JST)
+              try:
+                  d = fetch()
+                  print(f'{now:%H:%M} 取得 Date={d.get("Date")} Value={d.get("Value")} Approved={d.get("ApprovedDate")}')
+                  if is_todays_rate(d, now):
+                      got = d
+                      break
+                  print('  → まだ当日レートではない')
+              except Exception as e:
+                  print(f'{now:%H:%M} 取得失敗: {e}')
+              if attempt < 6:
+                  time.sleep(300)
+          if got is None:
+              if old.get('date') == today:
+                  print('当日レートは前の回で取り込み済み。変更なし')
+                  changed = '0'
+              else:
+                  raise SystemExit('当日レートを取れませんでした（ページは前のレートのまま。30時間で遅れの表示が出ます）')
           else:
-              new['checked'] = now.isoformat().replace('+00:00', 'Z')
-              with open('rate.json', 'w', encoding='utf-8') as f:
-                  json.dump(new, f, ensure_ascii=False, indent=2)
-                  f.write('\n')
-              print('更新', new)
-              changed = '1'
+              rate = float(got['Value'])
+              if not (0.2 < rate < 0.8):
+                  raise SystemExit(f'おかしなレート: {rate}')
+              promo = float(got.get('Promo_value') or 0)
+              if not (0 <= promo < 0.05):
+                  promo = 0
+              new = {
+                  'rate': rate, 'date': got['Date'],
+                  'promo': promo,
+                  'promo_from': got.get('Promo_period_from') or '',
+                  'promo_to': got.get('Promo_period_to') or '',
+                  'approved': got.get('ApprovedDate') or '',
+                  'source': 'Metrobank Japan（本家の送金シミュレーションと同じ公表レート）',
+              }
+              if all(old.get(k) == v for k, v in new.items()):
+                  print('当日レートは取り込み済みと同じ。変更なし', rate)
+                  changed = '0'
+              else:
+                  new['checked'] = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+                  with open('rate.json', 'w', encoding='utf-8') as f:
+                      json.dump(new, f, ensure_ascii=False, indent=2)
+                      f.write('\n')
+                  print('更新', new)
+                  changed = '1'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f'changed={changed}\n')
           PY
@@ -71,5 +98,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add rate.json
           git commit -m "レート自動更新 $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')"
+          git pull --rebase -q origin main
           git push
           gh api -X POST "repos/${{ github.repository }}/pages/builds" || true
