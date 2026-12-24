@@ -1,12 +1,11 @@
 name: レート自動更新
 # メトロバンク本家の計算画面と同じ公表レートを読み、rate.json を更新する
 # （お客様の画面はメトロバンクを読み込まない。読むのはこの仕組みだけ）
-# 2026-12-14 タイタイ決定：毎日11:30に更新、12:30にもう一度確かめ、取れていなければ取り直す
-# 取り込むのは「その日の10:30以降の当日レート」だけ（前日夕方に出る翌日の早朝レートは取り込まない）
+# 2026-12-24 タイタイ決定：毎時1回確かめる（GitHubの予約は6〜7時間遅れて動くため、回数を増やして本家の10:30切替に近づける）
+# 取り込むのは「その日の10:30以降の当日レート」だけ。変わった時だけ書き換える
 on:
   schedule:
-    - cron: '30 2 * * *'   # 11:30（日本時間）更新
-    - cron: '30 3 * * *'   # 12:30（日本時間）確かめ・取り直し
+    - cron: '5 * * * *'    # 毎時（実際に動く時刻はGitHubの混み具合で遅れる）
   workflow_dispatch:
 permissions:
   contents: write
@@ -17,7 +16,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: 当日レートを取得して rate.json を更新
@@ -41,8 +40,13 @@ jobs:
           now = datetime.datetime.now(JST)
           today = now.date().isoformat()
           got = None
-          # 最大30分、5分おきに取り直す
-          for attempt in range(7):
+          if (now.hour, now.minute) < (10, 30):
+              print(f'{now:%H:%M} 本家の切替（10:30）前なので何もしない')
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                  f.write('changed=0\n')
+              raise SystemExit(0)
+          # 1回の中で最大3回、1分おきに取り直す（取れなければ次の回に任せる）
+          for attempt in range(3):
               now = datetime.datetime.now(JST)
               try:
                   d = fetch()
@@ -53,14 +57,14 @@ jobs:
                   print('  → まだ当日レートではない')
               except Exception as e:
                   print(f'{now:%H:%M} 取得失敗: {e}')
-              if attempt < 6:
-                  time.sleep(300)
+              if attempt < 2:
+                  time.sleep(60)
           if got is None:
               if old.get('date') == today:
                   print('当日レートは前の回で取り込み済み。変更なし')
-                  changed = '0'
               else:
-                  raise SystemExit('当日レートを取れませんでした（ページは前のレートのまま。30時間で遅れの表示が出ます）')
+                  print('当日レートはまだ取れない。次の回でもう一度確かめる（ページは前のレートのまま）')
+              changed = '0'
           else:
               rate = float(got['Value'])
               if not (0.2 < rate < 0.8):
